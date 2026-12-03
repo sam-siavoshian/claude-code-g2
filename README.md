@@ -56,13 +56,13 @@ cd claude-code-g2
 ./dev.sh
 ```
 
-That's it. The script installs deps, starts the backend + tunnel + frontend, and prints a QR code. Scan it with the Even Realities App.
+That's it. The script installs deps, starts the backend + local Whisper + tunnel + frontend, and prints a QR code. Scan it with the Even Realities App.
 
 ### Requirements
 
 - **macOS** with Claude Max/Pro logged in via `claude auth login` ([install Claude Code](https://code.claude.com))
-- **[Homebrew](https://brew.sh)** (the dev script uses it to install `bun`, `cloudflared`, `qrencode`)
-- **OpenAI API key** for Whisper transcription (~$0.006/min) — set in `backend/.env`
+- **[Homebrew](https://brew.sh)** (the dev script uses it to install `bun`, `cloudflared`, `qrencode`, `whisper-cpp`)
+- **~600 MB of disk** for the local Whisper model. Speech-to-text runs on your Mac via [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (free, offline, Metal-accelerated). `./dev.sh` downloads the model to `~/.cc-g2/models/` on first run.
 - **Even Realities G2 glasses** + the Even Realities App on your phone
 - Optional: [evenhub-simulator](https://www.npmjs.com/package/@evenrealities/evenhub-simulator) for desktop testing without glasses
 
@@ -70,12 +70,17 @@ That's it. The script installs deps, starts the backend + tunnel + frontend, and
 
 ## Configure
 
-### `backend/.env`
+### `backend/.env` (optional)
 
 ```bash
-OPENAI_API_KEY=sk-...   # required for Whisper
-PORT=8787               # optional, default 8787
+PORT=8787                           # default 8787
+TRANSCRIBE_PROVIDER=local           # local or openai; default: openai if OPENAI_API_KEY is set, else local
+WHISPER_MODEL=large-v3-turbo-q5_0   # default; base.en / small.en are smaller and faster but less accurate
+WHISPER_PORT=8178                   # default 8178 (bound to 127.0.0.1 only)
+OPENAI_API_KEY=sk-...               # only needed with TRANSCRIBE_PROVIDER=openai (~$0.006/min)
 ```
+
+Any model from [huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp/tree/main) works. Use the name without the `ggml-` prefix and `.bin` suffix. On an M4 Pro, the default turbo model transcribes a 7 s clip in about 0.65 s.
 
 ### `~/.cc-g2/config.json` (auto-generated on first boot)
 
@@ -127,7 +132,7 @@ The `token` is your auth key — treat it like an SSH private key. The `projects
                ▼
 ┌──────────────────────────────┐
 │  backend/ (Bun + Express)    │
-│  • /transcribe  → Whisper    │
+│  • /transcribe  → whisper.cpp│
 │  • /sessions    → CRUD       │
 │  • /events      → SSE stream │
 │  • SessionManager            │
@@ -155,7 +160,7 @@ backend/src/
   config.ts               Config & bearer token
   auth.ts                 Bearer middleware
   events.ts               SSE pub-sub hub
-  transcribe.ts           Whisper endpoint
+  transcribe.ts           Whisper endpoint (local whisper-server or OpenAI)
   sessions/
     store.ts              Disk-backed session store
     claudeProc.ts         Spawns claude CLI, parses stream-json
@@ -196,6 +201,9 @@ frontend/src/
 ## Manual Run (without `./dev.sh`)
 
 ```bash
+# terminal 0: local Whisper (brew install whisper-cpp; download a model first)
+whisper-server -m ~/.cc-g2/models/ggml-large-v3-turbo-q5_0.bin --host 127.0.0.1 --port 8178 -l en -nt
+
 # terminal 1: backend
 cd backend && bun run dev
 
@@ -239,7 +247,7 @@ cd frontend && bun run build
 - [Even Realities G2](https://www.evenrealities.com) — AR smart glasses
 - [even-toolkit](https://github.com/nicedoc/even-toolkit) — glasses UI framework
 - [Bun](https://bun.sh) — JavaScript runtime
-- [OpenAI Whisper](https://openai.com/research/whisper) — speech-to-text
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) running [OpenAI Whisper](https://openai.com/research/whisper) locally — speech-to-text
 - [Cloudflare Tunnels](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) — secure HTTPS tunnel
 
 ---

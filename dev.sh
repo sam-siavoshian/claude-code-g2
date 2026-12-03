@@ -2,23 +2,29 @@
 # dev.sh — one-shot Claude Code G2 dev launcher
 #
 # What it does:
-#   1. Installs missing deps (bun, cloudflared, qrencode) via brew / curl
+#   1. Installs missing deps (bun, cloudflared, qrencode, whisper-cpp) via brew / curl
 #   2. Runs `bun install` in backend/ and frontend/ if node_modules is missing
-#   3. Frees ports 8787 and 5173, kills stale cloudflared tunnels
-#   4. Boots the backend, extracts the bearer token from its output
-#   5. Opens a cloudflared quick tunnel, extracts the public URL
-#   6. Boots the Vite dev server
-#   7. Builds a one-scan setup URL with ?backend=&token= query params
-#   8. Health-checks the tunnel (HTTP 200 on /api/health AND authed /api/config)
-#   9. Prints a QR code to the terminal and tails all logs
-#  10. Ctrl-C tears everything down cleanly
+#   3. Downloads the local Whisper model to ~/.cc-g2/models (first run only)
+#   4. Frees ports 8787, 5173 and 8178, kills stale cloudflared tunnels
+#   5. Boots whisper-server (local speech-to-text), then the backend, and
+#      extracts the bearer token from the backend's output
+#   6. Opens a cloudflared quick tunnel, extracts the public URL
+#   7. Boots the Vite dev server
+#   8. Builds a one-scan setup URL with ?backend=&token= query params
+#   9. Health-checks the tunnel (HTTP 200 on /api/health AND authed /api/config)
+#  10. Prints a QR code to the terminal and tails all logs
+#  11. Ctrl-C tears everything down cleanly
 #
 # Flags:
 #   --smoke    exit after the health check (used by CI / the commit test)
 #
-# Env overrides:
-#   BACKEND_PORT   (default 8787)
-#   FRONTEND_PORT  (default 5173)
+# Env overrides (the last three can also be set in backend/.env):
+#   BACKEND_PORT         (default 8787)
+#   FRONTEND_PORT        (default 5173)
+#   TRANSCRIBE_PROVIDER  (default openai if OPENAI_API_KEY is set, else local;
+#                         "openai" skips whisper.cpp entirely)
+#   WHISPER_MODEL        (default large-v3-turbo-q5_0)
+#   WHISPER_PORT         (default 8178)
 
 set -Eeuo pipefail
 
@@ -28,16 +34,45 @@ FRONTEND_DIR="$REPO_ROOT/frontend"
 LOG_DIR="$REPO_ROOT/.logs"
 mkdir -p "$LOG_DIR"
 
+# Read KEY=value from backend/.env (last match wins, quotes stripped). Prints
+# nothing if the file or key is missing. Always succeeds, so it's safe
+# under `set -e` inside a command substitution.
+env_file_value() {
+  local file="$BACKEND_DIR/.env"
+  [[ -f "$file" ]] || return 0
+  sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1=[\"']?([^\"'#]*)[\"']?.*/\2/p" "$file" \
+    | tail -n 1 | tr -d '[:space:]' || true
+}
+
 BACKEND_PORT=${BACKEND_PORT:-8787}
 FRONTEND_PORT=${FRONTEND_PORT:-5173}
+TRANSCRIBE_PROVIDER=${TRANSCRIBE_PROVIDER:-$(env_file_value TRANSCRIBE_PROVIDER)}
+if [[ -z "$TRANSCRIBE_PROVIDER" ]]; then
+  # Keep existing setups that already have an OpenAI key on OpenAI, so
+  # upgrading doesn't silently switch them to a ~574 MB local model.
+  if [[ -n "${OPENAI_API_KEY:-}" || -n "$(env_file_value OPENAI_API_KEY)" ]]; then
+    TRANSCRIBE_PROVIDER=openai
+  else
+    TRANSCRIBE_PROVIDER=local
+  fi
+fi
+TRANSCRIBE_PROVIDER=$(printf '%s' "$TRANSCRIBE_PROVIDER" | tr '[:upper:]' '[:lower:]')
+WHISPER_MODEL=${WHISPER_MODEL:-$(env_file_value WHISPER_MODEL)}
+WHISPER_MODEL=${WHISPER_MODEL:-large-v3-turbo-q5_0}
+WHISPER_PORT=${WHISPER_PORT:-$(env_file_value WHISPER_PORT)}
+WHISPER_PORT=${WHISPER_PORT:-8178}
+WHISPER_MODEL_DIR="$HOME/.cc-g2/models"
+WHISPER_MODEL_PATH="$WHISPER_MODEL_DIR/ggml-$WHISPER_MODEL.bin"
 
 BACKEND_LOG="$LOG_DIR/backend.log"
 TUNNEL_LOG="$LOG_DIR/tunnel.log"
 FRONTEND_LOG="$LOG_DIR/frontend.log"
+WHISPER_LOG="$LOG_DIR/whisper.log"
 
 BACKEND_PID=""
 TUNNEL_PID=""
 FRONTEND_PID=""
+WHISPER_PID=""
 
 SMOKE=0
 for arg in "$@"; do
@@ -56,6 +91,7 @@ cleanup() {
   [[ -n "$FRONTEND_PID" ]] && kill "$FRONTEND_PID" 2>/dev/null || true
   [[ -n "$TUNNEL_PID"  ]] && kill "$TUNNEL_PID"  2>/dev/null || true
   [[ -n "$BACKEND_PID" ]] && kill "$BACKEND_PID" 2>/dev/null || true
+  [[ -n "$WHISPER_PID" ]] && kill "$WHISPER_PID" 2>/dev/null || true
   wait 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
@@ -84,12 +120,40 @@ ensure_deps() {
   need curl         || die "curl is required but missing"
   need lsof         || die "lsof is required but missing"
   need claude       || die "claude CLI not found — install from https://code.claude.com and run 'claude auth login'"
+  if [[ "$TRANSCRIBE_PROVIDER" == "local" ]]; then
+    need whisper-server || install_brew_pkg whisper-cpp
+  fi
 }
 
+# backend/.env is optional. It's only required for TRANSCRIBE_PROVIDER=openai,
+# which needs an API key.
 ensure_env() {
-  if [[ ! -f "$BACKEND_DIR/.env" ]]; then
-    die "backend/.env missing — copy backend/.env.example to backend/.env and set OPENAI_API_KEY"
+  case "$TRANSCRIBE_PROVIDER" in
+    local) ;;
+    openai)
+      if [[ -z "${OPENAI_API_KEY:-}" && -z "$(env_file_value OPENAI_API_KEY)" ]]; then
+        die "TRANSCRIBE_PROVIDER=openai needs OPENAI_API_KEY — set it in backend/.env (see backend/.env.example)"
+      fi
+      ;;
+    *) die "unknown TRANSCRIBE_PROVIDER '$TRANSCRIBE_PROVIDER' (expected 'local' or 'openai')" ;;
+  esac
+}
+
+# One-time download of the GGML model whisper-server loads. Downloads to a
+# .part file first so an interrupted download never leaves a corrupt model.
+ensure_whisper_model() {
+  [[ "$TRANSCRIBE_PROVIDER" == "local" ]] || return 0
+  [[ -s "$WHISPER_MODEL_PATH" ]] && return 0
+  # ~/.cc-g2 also holds the bearer token, so keep it owner-only.
+  mkdir -p -m 700 "$HOME/.cc-g2"
+  mkdir -p "$WHISPER_MODEL_DIR"
+  local url="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$WHISPER_MODEL.bin"
+  say "downloading whisper model '$WHISPER_MODEL' (one-time) to $WHISPER_MODEL_PATH..."
+  if ! curl -fL --retry 3 --progress-bar -o "$WHISPER_MODEL_PATH.part" "$url"; then
+    rm -f "$WHISPER_MODEL_PATH.part"
+    die "failed to download $url — check WHISPER_MODEL (see https://huggingface.co/ggerganov/whisper.cpp/tree/main)"
   fi
+  mv "$WHISPER_MODEL_PATH.part" "$WHISPER_MODEL_PATH"
 }
 
 ensure_node_modules() {
@@ -135,10 +199,37 @@ wait_for_log() {
   die "$label didn't come up in time"
 }
 
+start_whisper() {
+  [[ "$TRANSCRIBE_PROVIDER" == "local" ]] || return 0
+  say "starting whisper-server ($WHISPER_MODEL) on 127.0.0.1:$WHISPER_PORT..."
+  : > "$WHISPER_LOG"
+  # Bound to loopback only: the backend is the sole client.
+  whisper-server -m "$WHISPER_MODEL_PATH" --host 127.0.0.1 --port "$WHISPER_PORT" -l en -nt \
+    > "$WHISPER_LOG" 2>&1 &
+  WHISPER_PID=$!
+  # Poll over HTTP rather than grepping the log: whisper-server's stdout is
+  # block-buffered when redirected, so its "listening" line can lag. It only
+  # binds the port after the model is loaded, so any HTTP reply means ready.
+  # First launch compiles Metal shaders, which can take ~10s.
+  local i code
+  for (( i=0; i<240; i++ )); do
+    code=$(curl -s -o /dev/null --max-time 1 -w '%{http_code}' "http://127.0.0.1:$WHISPER_PORT/" 2>/dev/null) || true
+    [[ -n "$code" && "$code" != "000" ]] && return 0
+    if ! kill -0 "$WHISPER_PID" 2>/dev/null; then
+      warn "--- whisper-server log tail ---"; tail -n 30 "$WHISPER_LOG" >&2 || true
+      die "whisper-server exited during startup (bad model file? delete $WHISPER_MODEL_PATH to re-download)"
+    fi
+    sleep 0.25
+  done
+  warn "--- whisper-server log tail ---"; tail -n 30 "$WHISPER_LOG" >&2 || true
+  die "whisper-server didn't come up in time"
+}
+
 start_backend() {
   say "starting backend on :$BACKEND_PORT..."
   : > "$BACKEND_LOG"
-  (cd "$BACKEND_DIR" && PORT=$BACKEND_PORT bun src/index.ts) > "$BACKEND_LOG" 2>&1 &
+  (cd "$BACKEND_DIR" && PORT=$BACKEND_PORT TRANSCRIBE_PROVIDER=$TRANSCRIBE_PROVIDER \
+    WHISPER_URL="http://127.0.0.1:$WHISPER_PORT" bun src/index.ts) > "$BACKEND_LOG" 2>&1 &
   BACKEND_PID=$!
   wait_for_log "$BACKEND_LOG" "listening on" "backend" 80
 }
@@ -280,11 +371,14 @@ lan_ip() {
 ensure_deps
 ensure_env
 ensure_node_modules
+ensure_whisper_model
 
 kill_stale_tunnels
 kill_port "$BACKEND_PORT"
 kill_port "$FRONTEND_PORT"
+[[ "$TRANSCRIBE_PROVIDER" == "local" ]] && kill_port "$WHISPER_PORT"
 
+start_whisper
 start_backend
 TOKEN=$(extract_token)
 [[ -n "$TOKEN" ]] || die "couldn't parse bearer token from backend log"
@@ -338,6 +432,11 @@ echo " Backend:        http://localhost:$BACKEND_PORT"
 echo " LAN backend:    $LAN_BACKEND  ($([ "$LAN_OK" = "yes" ] && echo reachable || echo "not reachable"))"
 echo " Tunnel:         $TUNNEL_URL"
 echo " Frontend:       http://$LAN_IP:$FRONTEND_PORT"
+if [[ "$TRANSCRIBE_PROVIDER" == "local" ]]; then
+  echo " Whisper:        local, $WHISPER_MODEL on 127.0.0.1:$WHISPER_PORT"
+else
+  echo " Whisper:        OpenAI API (whisper-1)"
+fi
 echo " Bearer token:   $TOKEN"
 echo
 if [[ "$LAN_OK" == "yes" ]]; then
@@ -369,4 +468,6 @@ if [[ "$SMOKE" == "1" ]]; then
   exit 0
 fi
 
-tail -n 0 -f "$BACKEND_LOG" "$TUNNEL_LOG" "$FRONTEND_LOG"
+TAIL_LOGS=("$BACKEND_LOG" "$TUNNEL_LOG" "$FRONTEND_LOG")
+[[ "$TRANSCRIBE_PROVIDER" == "local" ]] && TAIL_LOGS+=("$WHISPER_LOG")
+tail -n 0 -f "${TAIL_LOGS[@]}"

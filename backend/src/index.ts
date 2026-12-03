@@ -5,7 +5,7 @@ import { bearerAuth, checkToken, extractToken } from './auth.ts'
 import { SseHub } from './events.ts'
 import { SessionManager } from './sessions/manager.ts'
 import { truncateTranscriptForGlasses } from './sessions/store.ts'
-import { transcribeHandler } from './transcribe.ts'
+import { describeTranscriber, transcribeHandler } from './transcribe.ts'
 
 // -----------------------------------------------------------------------------
 // Entry point. Wires config → manager → SSE hub → HTTP routes.
@@ -213,6 +213,7 @@ app.use((req, res) => {
 const PORT = Number(process.env.PORT ?? 8787)
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`cc-g2-backend listening on http://0.0.0.0:${PORT}`)
+  console.log(`[transcribe] using ${describeTranscriber()}`)
 })
 
 // -------- graceful shutdown ---------------------------------------------------
