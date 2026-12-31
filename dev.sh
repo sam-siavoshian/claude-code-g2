@@ -79,6 +79,7 @@ install_brew_pkg() {
 
 ensure_deps() {
   need bun          || install_bun
+  need tmux         || install_brew_pkg tmux
   need cloudflared  || install_brew_pkg cloudflared
   need qrencode     || install_brew_pkg qrencode
   need curl         || die "curl is required but missing"
