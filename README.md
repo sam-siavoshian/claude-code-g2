@@ -9,6 +9,8 @@ See and control the **Claude Code** terminals on all your computers from your **
 
 It is an Even Hub app. It runs on the glasses' normal firmware.
 
+**Want a whole OS?** [SamOS](https://github.com/sam-siavoshian/even-realities-g2-os) is my open source custom OS for the Even Realities G2: a Claude Code terminal, Spotify, navigation, live translation, a teleprompter and an Apple Watch remote. It needs an iPhone and custom firmware on the glasses.
+
 ![A Claude Code terminal on the glasses, asking whether to make an edit](docs/images/question.png)
 
 ```
