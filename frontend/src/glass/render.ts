@@ -4,6 +4,7 @@ import { NO_POINTER, POINTER, type ControllerPage, type Gesture, type TerminalCo
 import type { GlassPage } from './display/driver'
 import { drawWithPhoneFont } from './display/fallback'
 import { terminalFont } from './display/font'
+import { DISPLAY_H } from './display/geometry'
 import { paintTerminal } from './display/raster'
 import { layoutRows, paintIcons, type TextRow } from './display/textPage'
 import { toDisplayData } from './selectors'
@@ -45,11 +46,16 @@ function voiceRows(snapshot: AppSnapshot, nav: GlassNavState): TextRow[] {
 }
 
 export function toGlassPage(page: ControllerPage): GlassPage {
+  const question = page.question ?? undefined
   if (page.kind === 'terminal') {
-    const pixels = paintTerminal(page.picture, terminalFont(page.size), undefined, drawWithPhoneFont)
-    return { kind: 'terminal', pixels }
+    const font = terminalFont(page.size)
+    const pixels = paintTerminal(page.picture, font, undefined, drawWithPhoneFont)
+    const mark = question && { ...question, top: question.top * font.height, bottom: (question.bottom + 1) * font.height }
+    return { kind: 'terminal', pixels, mark }
   }
-  return { kind: 'text', text: layoutRows(page.rows), icons: paintIcons(page.rows) }
+  // All of the text arrives at once.
+  const mark = question && { ...question, top: 0, bottom: DISPLAY_H }
+  return { kind: 'text', text: layoutRows(page.rows), icons: paintIcons(page.rows), mark }
 }
 
 export function renderPage(snapshot: AppSnapshot, nav: GlassNavState, terminal: TerminalController): GlassPage {

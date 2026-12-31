@@ -2,65 +2,12 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { layoutRows } from '../src/glass/display/textPage'
 import { renderPage, toGlassPage } from '../src/glass/render'
 import type { AppSnapshot } from '../src/glass/shared'
-import type { StreamHandlers, Target, TerminalApi } from '../src/terminal/client'
 import { EventStream } from '../src/terminal/client'
 import { TerminalController } from '../src/terminal/controller'
-import { DEFAULT_COLOR, type Device, type HubView, type Run, type ScreenEvent, type TerminalSession } from '../src/terminal/types'
+import type { Device, HubView, TerminalSession } from '../src/terminal/types'
+import { device, FakeApi, run, session } from './fakeApi'
 import { FakeHost } from './fakeHost'
 import { GlassesDisplay } from '../src/glass/display/driver'
-
-const session = (id: string, over: Partial<TerminalSession> = {}): TerminalSession => ({
-  id, kind: 'claude', name: `Task ${id}`, detail: 'shop · 0:0', status: 'idle', lastActivity: 0, ...over,
-})
-const device = (id: string, over: Partial<Device> = {}): Device => ({
-  id, name: id, isLocal: id === 'local', state: 'online', message: '', sessions: [], ...over,
-})
-const run = (text: string): Run[] => [[0, text, DEFAULT_COLOR, DEFAULT_COLOR, 0]]
-
-class FakeApi implements TerminalApi {
-  calls: unknown[][] = []
-  hub!: StreamHandlers<HubView>
-  screen!: StreamHandlers<ScreenEvent>
-  size = { cols: 0, rows: 0 }
-  open = 0
-  failure: string | null = null
-  past: string[] = []
-
-  watchHub(handlers: StreamHandlers<HubView>) {
-    this.hub = handlers
-    return { close() {} }
-  }
-  watchScreen(target: Target, size: { cols: number; rows: number }, handlers: StreamHandlers<ScreenEvent>) {
-    this.calls.push(['watch', target.device, target.session])
-    this.screen = handlers
-    this.size = size
-    this.open++
-    return { close: () => void this.open-- }
-  }
-  private async note(...call: unknown[]) {
-    this.calls.push(call)
-    if (this.failure) throw new Error(this.failure)
-  }
-  start = async (deviceId: string, kind: string) => {
-    await this.note('start', deviceId, kind)
-    return '9-1'
-  }
-  end = (target: Target) => this.note('end', target.device, target.session)
-  sendKey = (_: Target, key: string) => this.note('key', key)
-  sendText = (_: Target, text: string) => this.note('text', text)
-  history = async (_: Target, start: number, count: number) => {
-    await this.note('history', start, count)
-    return { history: this.past.length, lines: this.past.slice(start, start + count).map(run) }
-  }
-
-  frame(lines: string[], over: Partial<ScreenEvent & { kind: 'screen' }> = {}) {
-    this.screen.onEvent({
-      kind: 'screen', full: true, ...this.size, cursor: { x: 0, y: 0, visible: true }, alternate: false,
-      history: this.past.length, title: '', asking: false, status: 'idle',
-      lines: lines.map((text, y) => ({ y, runs: run(text) })), ...over,
-    })
-  }
-}
 
 function setUp(devices: Device[] = [device('local', { name: 'studio-mac' })]) {
   const api = new FakeApi()
@@ -221,18 +168,13 @@ describe('the terminal', () => {
     expect(visible()).toHaveLength(22)
   })
 
-  test('a question: swipes move, a tap answers; otherwise a tap speaks', async () => {
+  test('without a question a tap speaks', () => {
     const { api, controller, events } = open()
-    api.frame(['❯ 1. Yes', '  2. No'], { asking: true, status: 'waiting' })
-    controller.handle('down')
-    controller.handle('up')
-    controller.handle('tap')
     api.frame(['done'])
     controller.handle('tap')
-    expect(api.calls.slice(1)).toEqual([['key', 'down'], ['key', 'up'], ['key', 'enter']])
     expect(events).toEqual(['voice'])
     controller.sendText('fix it')
-    expect(api.calls.at(-1)).toEqual(['text', 'fix it'])
+    expect(api.calls.slice(1)).toEqual([['text', 'fix it']])
   })
 
   test('swipes scroll back through history and a double tap returns', async () => {
@@ -292,11 +234,12 @@ describe('the terminal', () => {
     expect(visible()[0]).toBe('new 30')
   })
 
-  test('full-screen programs get page keys', () => {
+  test('full-screen programs get page keys', async () => {
     const { api, controller } = open()
     api.frame(['vim'], { alternate: true })
     controller.handle('up')
     controller.handle('down')
+    await settled()
     expect(api.calls.slice(1)).toEqual([['key', 'page-up'], ['key', 'page-down']])
   })
 

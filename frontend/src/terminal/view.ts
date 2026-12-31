@@ -1,5 +1,7 @@
 import type { TerminalPicture } from '../glass/display/raster'
+import { AnswerGuard, type QuestionMark } from './answerGuard'
 import type { Closable, Target, TerminalApi } from './client'
+import { findQuestion, type Question } from './question'
 import { STYLE, type Frame, type Run, type ScreenEvent } from './types'
 
 const HISTORY_CHUNK = 100
@@ -23,12 +25,16 @@ export function runsToText(runs: readonly Run[]): string {
   return text
 }
 
+// A question in the lines that are shown, with its first and last row there.
+export type VisibleQuestion = QuestionMark & Pick<Question, 'top' | 'bottom'>
+
 // Follows one terminal session: its live screen and, when scrolled, the lines
 // above it. Lines are numbered from the oldest one tmux still has.
 export class TerminalView implements Closable {
   frame: Frame | null = null
   // The session is over.
   ended: string | null = null
+  readonly guard = new AnswerGuard()
 
   private stream: Closable
   private streamProblem: string | null = null
@@ -38,6 +44,8 @@ export class TerminalView implements Closable {
   private history = new Map<number, Run[]>()
   private isLoading = false
   private isPaused = false
+  private question: Question | null = null
+  private inputs: (() => Promise<void>)[] = []
 
   constructor(
     private readonly api: TerminalApi,
@@ -54,11 +62,13 @@ export class TerminalView implements Closable {
   }
 
   private open(): Closable {
+    this.guard.lost()
     return this.api.watchScreen(this.target, this.viewport, {
       onEvent: (event) => this.apply(event),
       onState: (problem) => {
         if (this.ended) return
         this.streamProblem = problem
+        if (problem) this.guard.lost()
         this.onChange()
       },
     })
@@ -95,6 +105,7 @@ export class TerminalView implements Closable {
         this.stream.close()
       } else {
         this.streamProblem = event.reason
+        this.guard.lost()
       }
       this.onChange()
       return
@@ -113,7 +124,35 @@ export class TerminalView implements Closable {
     }
     this.frame = { ...state, lines: next }
     this.streamProblem = null
+    this.question = state.asking ? findQuestion(next.map(runsToText)) : null
+    this.guard.frame(this.question)
     this.onChange()
+  }
+
+  // One after the other: requests on their way together may overtake each other.
+  send(input: () => Promise<void>): void {
+    this.guard.sending()
+    this.inputs.push(input)
+    if (this.inputs.length === 1) void this.sendInputs()
+  }
+
+  private async sendInputs(): Promise<void> {
+    while (this.inputs.length > 0) {
+      await this.inputs[0]!()
+      this.inputs.shift()
+      this.guard.delivered()
+    }
+  }
+
+  // null as well while the highlighted option is out of sight.
+  visibleQuestion(): VisibleQuestion | null {
+    const { question, frame, guard: { mark } } = this
+    if (!question || !frame || !mark || this.isScrolled) return null
+    const hidden = this.liveTop() - frame.history
+    const last = this.viewport.shownRows - 1
+    const pointer = question.pointer - hidden
+    if (pointer < 0 || pointer > last) return null
+    return { ...mark, top: Math.max(0, question.top - hidden), bottom: Math.min(last, question.bottom - hidden) }
   }
 
   get isScrolled(): boolean {

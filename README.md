@@ -94,6 +94,8 @@ If the user name differs there, set it in `~/.ssh/config` or in the config below
 | **Tap** | Open | Speak | Choose |
 | **Double tap** | Back | Back to the live screen if scrolled, else the menu | Menu |
 
+A tap answers only after the question has been on the glasses for one second, so a second tap cannot approve something you have not seen. Earlier taps do nothing.
+
 The menu has Speak, Enter, Escape, Tab, Shift + Tab, Up, Down, Ctrl + C, the text size, plain text, and End session.
 
 Full-screen programs that keep no scrollback, such as `vim` or `less`, get Page Up and Page Down from a swipe.

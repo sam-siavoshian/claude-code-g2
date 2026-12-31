@@ -45,6 +45,7 @@ function openGlasses(): Promise<EvenAppBridge> {
   glasses ??= waitForEvenAppBridge().then((bridge) => {
     display = new GlassesDisplay(bridge)
     display.onTextSent = notifyTextUpdate
+    display.onMarkShown = terminal.markShown
     display.onImagesFail = () => {
       terminal.setPlainText(true)
       terminal.say('The pictures did not arrive. Showing plain text.')

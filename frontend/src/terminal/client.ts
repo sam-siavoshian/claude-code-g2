@@ -28,6 +28,8 @@ export interface Target {
   session: string
 }
 
+// The backend gives up on a slow computer after 10 seconds.
+const INPUT_TIMEOUT_MS = 15_000
 const RETRY_MS = { first: 1_000, max: 30_000 }
 // The backend sends something at least every 15 seconds.
 const SILENCE_MS = 40_000
@@ -113,10 +115,23 @@ const ROOT = '/api/terminal'
 const sessionPath = ({ device, session }: Target) =>
   `${ROOT}/devices/${encodeURIComponent(device)}/sessions/${encodeURIComponent(session)}`
 
-async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await authFetch(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) })
+async function send<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await authFetch(path, { method, signal, ...(body ? { body: JSON.stringify(body) } : {}) })
   if (!response.ok) throw new Error(await readError(response))
   return (await response.json()) as T
+}
+
+// Input waits for the one before it, so none may take forever.
+async function sendInput(target: Target, input: { key: KeyName } | { text: string; submit: true }): Promise<void> {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), INPUT_TIMEOUT_MS)
+  try {
+    await send('POST', `${sessionPath(target)}/input`, input, abort.signal)
+  } catch (err) {
+    throw abort.signal.aborted ? new Error('no answer (timed out)') : err
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export const terminalApi: TerminalApi = {
@@ -126,7 +141,7 @@ export const terminalApi: TerminalApi = {
   start: async (device, kind) =>
     (await send<{ id: string }>('POST', `${ROOT}/devices/${encodeURIComponent(device)}/sessions`, { kind })).id,
   end: async (target) => void (await send('DELETE', sessionPath(target))),
-  sendKey: async (target, key) => void (await send('POST', `${sessionPath(target)}/input`, { key })),
-  sendText: async (target, text) => void (await send('POST', `${sessionPath(target)}/input`, { text, submit: true })),
+  sendKey: (target, key) => sendInput(target, { key }),
+  sendText: (target, text) => sendInput(target, { text, submit: true }),
   history: (target, start, count) => send('GET', `${sessionPath(target)}/history?start=${start}&count=${count}`),
 }

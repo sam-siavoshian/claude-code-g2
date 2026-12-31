@@ -5,7 +5,7 @@ import { gridOf, type TerminalPicture } from '../glass/display/raster'
 import { wrapText, type TextRow } from '../glass/display/textPage'
 import type { Closable, Target, TerminalApi } from './client'
 import type { Device, HubView, KeyName, SessionStatus, TerminalSession } from './types'
-import { runsToText, TerminalView, type Viewport } from './view'
+import { runsToText, TerminalView, type Viewport, type VisibleQuestion } from './view'
 
 // What the glasses show outside the voice sessions, and what taps and swipes
 // do there: computers, their sessions, and one session's live terminal.
@@ -23,7 +23,10 @@ export type Screen =
   // The app's voice sessions, drawn by glass/screens.
   | { name: 'voice' }
 
-export type ControllerPage = { kind: 'text'; rows: TextRow[] } | { kind: 'terminal'; picture: TerminalPicture; size: TextSize }
+export type ControllerPage = (
+  | { kind: 'text'; rows: TextRow[] }
+  | { kind: 'terminal'; picture: TerminalPicture; size: TextSize }
+) & { question?: VisibleQuestion | null }
 
 export interface ControllerHooks {
   // Records speech and calls sendText() with it once confirmed.
@@ -42,6 +45,8 @@ const LIST_ROWS = TEXT_ROWS - 2
 // As plain text, about this many characters fit in a row.
 const PLAIN_TEXT = { cols: 50, rows: 22, shownRows: TEXT_ROWS - 1 }
 const NOTICE_MS = 5_000
+// Shift + Tab is "Yes, and don't ask again" in some of Claude's questions.
+const ANSWER_KEYS: ReadonlySet<KeyName> = new Set(['enter', 'tab', 'shift-tab'])
 export const POINTER = '▶ '
 // Five of the firmware's spaces are as wide as the pointer and its space.
 export const NO_POINTER = '     '
@@ -81,6 +86,8 @@ export class TerminalController {
   notice: string | null = null
 
   private title = ''
+  // What the terminal asked when the menu or speech took over the glasses.
+  private seen: string | null = null
   private selection = new Map<string, string>()
   private noticeTimer: ReturnType<typeof setTimeout> | null = null
   private hubStream: Closable | null = null
@@ -212,16 +219,31 @@ export class TerminalController {
     })
   }
 
+  // From the display, whenever this changes.
+  markShown = (id: number | null, version: number | null): void => {
+    this.view?.guard.markShown(id, version)
+  }
+
   private sendKey(key: KeyName): void {
-    const target = this.view?.target
-    if (target) void this.attempt(() => this.api.sendKey(target, key))
+    const { view } = this
+    if (!view) return
+    if (key === 'up' || key === 'down') view.guard.moved(key === 'up' ? -1 : 1)
+    else view.guard.answered()
+    view.send(() => this.attempt(() => this.api.sendKey(view.target, key)))
+  }
+
+  private startVoice(): void {
+    this.seen = this.view!.guard.whatWasSeen()
+    this.hooks.startVoice()
   }
 
   sendText(text: string): void {
     const { view } = this
     if (!view) return
     view.scrollToLive()
-    void this.attempt(() => this.api.sendText(view.target, text))
+    if (!view.guard.canType(this.seen)) return this.say('! Not sent, the terminal has changed')
+    view.guard.answered()
+    view.send(() => this.attempt(() => this.api.sendText(view.target, text)))
   }
 
   private viewport(): Viewport {
@@ -330,7 +352,8 @@ export class TerminalController {
       text,
       run: () => {
         view.scrollToLive()
-        this.sendKey(id)
+        // Otherwise the terminal is shown first.
+        if (!ANSWER_KEYS.has(id) || view.guard.isStill(this.seen)) this.sendKey(id)
         back()
       },
     })
@@ -344,7 +367,7 @@ export class TerminalController {
     if (view.ended) return [leave]
     return [
       leave,
-      { id: 'speak', text: 'Speak', run: () => { back(); this.hooks.startVoice() } },
+      { id: 'speak', text: 'Speak', run: () => { back(); if (view.guard.isStill(this.seen)) this.hooks.startVoice() } },
       key('enter', 'Enter'),
       key('escape', 'Escape'),
       key('tab', 'Tab'),
@@ -432,14 +455,17 @@ export class TerminalController {
     const frame = view.frame
     if (gesture === 'double-tap') {
       if (view.isScrolled) return view.scrollToLive()
+      this.seen = view.guard.whatWasSeen()
       this.selection.set('menu', 'leave')
       return this.go({ name: 'menu' })
     }
     if (view.ended || !frame) return
     const isAsked = frame.asking && !view.isScrolled
     if (gesture === 'tap') {
-      if (isAsked) this.sendKey('enter')
-      else this.hooks.startVoice()
+      if (!frame.asking) {
+        if (view.guard.canSpeak) this.startVoice()
+      } else if (view.isScrolled) view.scrollToLive()
+      else if (view.guard.canAnswer) this.sendKey('enter')
       return
     }
     if (isAsked) return this.sendKey(gesture)
@@ -528,12 +554,17 @@ export class TerminalController {
         rows: [{ text: this.title, icon: this.sessionIcon() }, ...wrapText(note ?? 'Opening…').slice(0, 4).map((text) => ({ text }))],
       }
     }
-    if (!this.isPlainText) return { kind: 'terminal', picture: view.picture(note), size: this.textSize }
+    if (!this.isPlainText) {
+      return { kind: 'terminal', picture: view.picture(note), size: this.textSize, question: view.visibleQuestion() }
+    }
 
     const rows = view.visibleLines().map((runs): TextRow => ({ text: runsToText(runs) }))
     while (rows.length < TEXT_ROWS - 1) rows.push({ text: '' })
     const hint = frame.asking ? 'swipe: move · tap: choose · 2tap: menu' : 'swipe: scroll · tap: talk · 2tap: menu'
-    return { kind: 'text', rows: [...rows, { text: note ?? hint, right: STATUS_LABEL[frame.status] }] }
+    return {
+      kind: 'text', rows: [...rows, { text: note ?? hint, right: STATUS_LABEL[frame.status] }],
+      question: view.visibleQuestion(),
+    }
   }
 }
 

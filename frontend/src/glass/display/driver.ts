@@ -7,12 +7,20 @@ import {
   TEXT_X, type Rect,
 } from './geometry'
 import { cut, encodePng } from './png'
+import type { QuestionMark } from '../../terminal/answerGuard'
 
-export type GlassPage =
+// A part of a page, by pixel rows, whose arrival on the glasses is reported.
+export interface PageMark extends QuestionMark {
+  top: number
+  bottom: number
+}
+
+export type GlassPage = (
   // Text beside a column of icons (ICON_COLUMN_W x DISPLAY_H grey levels).
   | { kind: 'text'; text: string; icons: Uint8Array }
   // A whole picture (DISPLAY_W x DISPLAY_H grey levels).
   | { kind: 'terminal'; pixels: Uint8Array }
+) & { mark?: PageMark }
 
 export type GlassesHost = Pick<
   EvenAppBridge,
@@ -91,11 +99,17 @@ export class GlassesDisplay {
   onImagesFail: () => void = () => {}
   // After each text change. The firmware answers those with stray swipes.
   onTextSent: () => void = () => {}
+  // Which mark the glasses show in full, and in which version.
+  onMarkShown: (id: number | null, version: number | null) => void = () => {}
 
   private wanted: GlassPage | null = null
   private shownKind: GlassPage['kind'] | null = null
   private shownText = ''
   private shownTiles: (Uint8Array | null)[] = []
+  // The marks of the pages that the text and the tiles were sent for.
+  private textMark: PageMark | undefined
+  private tileMarks: (PageMark | undefined)[] = []
+  private reported: { id: number | null; version: number | null } = { id: null, version: null }
   private tileTurn = 0
   private epoch = 0
   private isStarted = false
@@ -108,6 +122,7 @@ export class GlassesDisplay {
 
   show(page: GlassPage): void {
     this.wanted = page
+    this.reportMark()
     if (!this.isRunning) void this.run()
   }
 
@@ -116,6 +131,7 @@ export class GlassesDisplay {
     this.epoch++
     this.shownKind = null
     this.imageFailures = 0
+    this.reportMark()
     if (this.wanted && !this.isRunning) void this.run()
   }
 
@@ -131,10 +147,38 @@ export class GlassesDisplay {
       const { epoch } = this
       const ok = await withTimeout(step.send)
       if (epoch === this.epoch) step.settle(ok)
+      this.reportMark()
       this.failures = ok ? 0 : this.failures + 1
       if (!ok) await sleep(Math.min(RETRY_MS * 2 ** (this.failures - 1), MAX_RETRY_MS))
     }
     this.isRunning = false
+  }
+
+  // Something else on the page may change all the time, so this looks only at
+  // the parts that the mark covers, not at whether the whole page has arrived.
+  private reportMark(): void {
+    const page = this.wanted
+    const mark = page?.mark
+    const parts: (PageMark | undefined)[] = []
+    if (mark && page.kind === this.shownKind) {
+      if (page.kind === 'text') {
+        if (page.text === this.shownText) this.textMark = mark
+        parts.push(this.textMark)
+      } else {
+        TERMINAL_TILES.forEach(({ y, h }, index) => {
+          if (y >= mark.bottom || y + h <= mark.top) return
+          // Nothing to send if it looks the same as before.
+          if (isEqual(this.shownTiles[index], tilePixels(page, index))) this.tileMarks[index] = mark
+          parts.push(this.tileMarks[index])
+        })
+      }
+    }
+    const isShown = parts.length > 0 && parts.every((part) => part?.id === mark!.id)
+    const isCurrent = isShown && parts.every((part) => part?.version === mark!.version)
+    const [id, version] = [isShown ? mark!.id : null, isCurrent ? mark!.version : null]
+    if (id === this.reported.id && version === this.reported.version) return
+    this.reported = { id, version }
+    this.onMarkShown(id, version)
   }
 
   // Layout first, then text, then one picture. Text is quick and pictures are
@@ -143,7 +187,7 @@ export class GlassesDisplay {
     const page = this.wanted
     if (!page) return null
     if (this.shownKind !== page.kind) return this.layoutStep(page)
-    if (page.kind === 'text' && page.text !== this.shownText) return this.textStep(page.text)
+    if (page.kind === 'text' && page.text !== this.shownText) return this.textStep(page.text, page.mark)
     if (this.imageFailures >= MAX_IMAGE_FAILURES) return null
     const count = this.shownTiles.length
     for (let i = 0; i < count; i++) {
@@ -172,6 +216,8 @@ export class GlassesDisplay {
         this.shownKind = page.kind
         this.shownText = page.kind === 'text' ? page.text : ''
         this.shownTiles = tilesOf(page).map(() => null)
+        this.textMark = page.mark
+        this.tileMarks = []
         this.tileTurn = 0
         this.imageFailures = 0
         this.onTextSent()
@@ -179,7 +225,7 @@ export class GlassesDisplay {
     }
   }
 
-  private textStep(text: string): Step {
+  private textStep(text: string, mark?: PageMark): Step {
     return {
       send: () =>
         this.host.textContainerUpgrade(
@@ -190,6 +236,7 @@ export class GlassesDisplay {
         ),
       settle: (ok) => {
         this.shownText = text
+        this.textMark = mark
         // The layout may be gone, so the next try starts from there.
         if (!ok) this.shownKind = null
         this.onTextSent()
@@ -213,6 +260,7 @@ export class GlassesDisplay {
         this.tileTurn = index + 1
         if (ok) {
           this.shownTiles[index] = pixels
+          this.tileMarks[index] = page.mark
           this.imageFailures = 0
         } else if (++this.imageFailures === MAX_IMAGE_FAILURES && page.kind === 'terminal') {
           this.onImagesFail()
