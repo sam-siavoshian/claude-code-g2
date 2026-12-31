@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Claude Code G2 preview</title>
+    <style>
+      #glasses { position: fixed; top: 16px; left: 460px; width: 1152px; height: 576px; background: #000; }
+      #root { margin: 0 !important; }
+      #keys { position: fixed; top: 604px; left: 460px; font: 14px sans-serif; opacity: 0.6; }
+    </style>
+  </head>
+  <body>
+    <canvas id="glasses" width="1152" height="576"></canvas>
+    <div id="keys">Arrow keys: swipe. Enter: tap. Escape: double tap.</div>
+    <div id="root"></div>
+    <script type="module" src="./host.ts"></script>
+  </body>
+</html>
