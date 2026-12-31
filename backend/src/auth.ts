@@ -42,3 +42,15 @@ export function bearerAuth(expectedToken: string) {
     next()
   }
 }
+
+// Header only. For routes whose client can always set it, so that the token
+// never becomes part of a URL.
+export function bearerHeaderAuth(expectedToken: string) {
+  return function (req: Request, res: Response, next: NextFunction) {
+    if (!checkToken(expectedToken, extractHeaderToken(req))) {
+      res.status(401).json({ error: 'unauthorized' })
+      return
+    }
+    next()
+  }
+}

@@ -1,0 +1,17 @@
+#!/bin/sh
+# A stand-in for ssh: records how it was called and behaves according to the
+# host name. It never opens a network connection.
+printf '%s\n' "$*" >> "$CCG2_SSH_LOG"
+while [ "$1" != "--" ]; do shift; done
+host=$2 command=$3
+case $host in
+  refused*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
+  unknown*) echo "Host key verification failed." >&2; exit 255 ;;
+  silent*) exec sleep 60 ;;
+  flaky*)
+    # Fails the first two times.
+    n=$(grep -c flaky "$CCG2_SSH_LOG")
+    [ "$n" -gt 2 ] || { echo "Connection closed by remote host" >&2; exit 255; } ;;
+esac
+echo "Welcome to $host"
+exec /bin/sh -c "$command"

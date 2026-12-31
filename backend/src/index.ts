@@ -2,6 +2,8 @@ import 'dotenv/config'
 import express, { type Request, type Response, type NextFunction } from 'express'
 import { loadConfig, saveSettings, type SettingsUpdate } from './config.ts'
 import { bearerAuth, checkToken, extractToken } from './auth.ts'
+import { TerminalHub } from './terminal/hub.ts'
+import { terminalRouter } from './terminal/routes.ts'
 import { SseHub } from './events.ts'
 import { SessionManager } from './sessions/manager.ts'
 import { truncateTranscriptForGlasses } from './sessions/store.ts'
@@ -16,6 +18,11 @@ import { transcribeHandler } from './transcribe.ts'
 let cfg = loadConfig()
 const sse = new SseHub()
 const manager = new SessionManager(cfg, sse)
+const terminalHub = new TerminalHub({
+  config: cfg.terminalConfig,
+  claudeBinary: cfg.claudeBinary,
+  localFolder: () => cfg.projects.find((p) => p.name === cfg.defaultProjectName)?.path ?? null,
+})
 
 const app = express()
 
@@ -75,6 +82,9 @@ app.get('/api/health', (_req, res) => {
 app.get('/api/ping', (_req, res) => {
   res.type('text/plain').send('pong')
 })
+
+// -------- terminal hub (authenticates by itself, header only) ------------------
+app.use('/api/terminal', terminalRouter({ token: cfg.token, hub: terminalHub }))
 
 // -------- authenticated routes below ------------------------------------------
 const authed = express.Router()
@@ -219,6 +229,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 function shutdown() {
   console.log('\n[shutdown] saving state and killing child CLIs...')
   manager.shutdown()
+  terminalHub.close()
   sse.close()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 3000).unref()

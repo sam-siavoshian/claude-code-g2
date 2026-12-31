@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import * as crypto from 'node:crypto'
+import { parseTerminalConfig, type TerminalConfig } from './terminal/config.ts'
 
 export interface ProjectEntry {
   name: string
@@ -19,9 +20,12 @@ export interface ConfigFile {
   permissionMode: PermissionMode
   model: ModelName
   openaiApiKey?: string
+  // As written in the file; see terminal/config.ts for the fields.
+  terminal?: unknown
 }
 
 export interface RuntimeConfig extends ConfigFile {
+  terminalConfig: TerminalConfig
   configPath: string
   configDir: string
   sessionsPath: string
@@ -157,6 +161,7 @@ export function loadConfig(): RuntimeConfig {
 
   return {
     ...cfg,
+    terminalConfig: parseTerminalConfig(cfg.terminal),
     configPath: CONFIG_PATH,
     configDir: CONFIG_DIR,
     sessionsPath: SESSIONS_PATH,
@@ -194,6 +199,7 @@ export function saveSettings(cfg: RuntimeConfig, update: SettingsUpdate): Runtim
     claudeBinary: next.claudeBinary,
     permissionMode: next.permissionMode,
     model: next.model,
+    ...(next.terminal === undefined ? {} : { terminal: next.terminal }),
   }
   fs.writeFileSync(next.configPath, JSON.stringify(onDisk, null, 2), { mode: 0o600 })
   return next

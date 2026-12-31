@@ -1,0 +1,50 @@
+#!/usr/bin/env bun
+// A stand-in for Claude Code: asks one question with Claude's kind of list,
+// then answers whatever it is told. It never contacts anything.
+let mode: 'asking' | 'ready' | 'working' = 'asking'
+let choice = 0
+let input = ''
+const said: string[] = []
+
+const title = (text: string) => process.stdout.write(`\x1b]2;${text}\x07`)
+
+function draw() {
+  title(mode === 'working' ? '⠐ Demo task' : '✳ Demo task')
+  const lines = [`\x1b[1mfake claude\x1b[0m ${process.argv.slice(2).join(' ')}`, `size ${process.stdout.columns}x${process.stdout.rows}`, ...said]
+  if (mode === 'asking') {
+    lines.push('Do you want to proceed?', ...['Yes', 'No'].map((o, i) => `${i === choice ? '\x1b[34m❯' : ' '} ${i + 1}. ${o}\x1b[0m`))
+    lines.push('', 'Esc to cancel · Tab to amend')
+  } else {
+    if (mode === 'working') lines.push('✻ Thinking… (esc to interrupt)')
+    lines.push('─'.repeat(20), `❯ ${input}`)
+  }
+  process.stdout.write(`\x1b[H\x1b[2J${lines.join('\r\n')}`)
+}
+
+process.stdin.setRawMode(true)
+process.stdin.on('data', (data) => {
+  const text = data.toString()
+  if (text === '\x03') process.exit(0)
+  if (mode === 'asking') {
+    if (/^\x1b[[O]B$/.test(text)) choice = 1
+    if (/^\x1b[[O]A$/.test(text)) choice = 0
+    if (text === '\r') {
+      said.push(`chose ${choice + 1}`)
+      mode = 'ready'
+    }
+  } else if (text === '\r') {
+    const words = input
+    input = ''
+    mode = 'working'
+    setTimeout(() => {
+      said.push(`heard: ${words}`)
+      mode = 'ready'
+      draw()
+    }, 1500)
+  } else {
+    input += text
+  }
+  draw()
+})
+process.stdout.on('resize', draw)
+draw()
