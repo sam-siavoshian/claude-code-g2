@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Badge, Button, Input, StatusDot, Divider, Kbd } from 'even-toolkit/web'
 import { storageGet, storageSet, storageRemove } from 'even-toolkit/storage'
 import { store, useAppState } from '../store'
+import { Computers } from './Computers'
 import { bootstrap, checkHealth, deleteSession } from '../api'
 
 const LS_URL = 'cc-g2.backendUrl'
@@ -235,11 +236,13 @@ export function Connect() {
       )}
 
       <Divider />
+      <Computers />
+      <Divider />
 
-      {/* ── Sessions ── */}
+      {/* ── Voice sessions ── */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-normal-subtitle">Sessions</span>
+          <span className="text-normal-subtitle">Voice sessions</span>
           <span className="text-normal-detail text-text-dim">
             {state.sessions.length}{state.activeSessionId ? ' · 1 active' : ''}
           </span>
@@ -266,7 +269,7 @@ export function Connect() {
                       (isActive ? 'bg-positive/10 border border-positive/20' : 'bg-surface')
                     }
                   >
-                    <div className={'w-1.5 h-1.5 rounded-full shrink-0 ' + (isActive ? 'bg-positive' : s.busy ? 'bg-warning' : 'bg-text-dim/30')} />
+                    <div className={'w-1.5 h-1.5 rounded-full shrink-0 ' + (isActive ? 'bg-positive' : s.busy ? 'bg-accent-warning' : 'bg-text-dim/30')} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-normal-body">{s.title}</div>
                       <div className="text-normal-detail text-text-dim">
@@ -306,12 +309,12 @@ export function Connect() {
       <div className="space-y-1">
         <div className="text-normal-detail text-text-dim font-semibold">Glasses controls</div>
         <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-normal-detail text-text-dim">
-          <span><Kbd>swipe ↑↓</Kbd> scroll list</span>
-          <span><Kbd>tap</Kbd> select / record</span>
-          <span><Kbd>2tap</Kbd> delete / cancel</span>
-          <span><Kbd>[+]</Kbd> new voice session</span>
-          <span><Kbd>tap</Kbd> on active = follow-up</span>
-          <span><Kbd>2tap</Kbd> on active = close+delete</span>
+          <span><Kbd>swipe</Kbd> move / scroll</span>
+          <span><Kbd>tap</Kbd> open / choose</span>
+          <span><Kbd>tap</Kbd> in terminal = talk</span>
+          <span><Kbd>2tap</Kbd> in terminal = menu</span>
+          <span><Kbd>2tap</Kbd> in a list = back</span>
+          <span><Kbd>2tap</Kbd> voice list = delete</span>
         </div>
       </div>
     </div>

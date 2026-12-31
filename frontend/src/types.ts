@@ -48,7 +48,11 @@ export type AppMode =
   | 'transcribing'
   | 'picking-project'
   | 'recording-turn'
+  | 'recording-terminal'     // speech for the open terminal session
   | 'confirming-transcript'  // Phase 3: voice feedback confirmation
   | 'answering'              // Phase 3: AskUserQuestion answer picker
+
+// Who gets the words once they are confirmed.
+export type TranscriptFlow = 'new' | 'turn' | 'terminal'
 
 export type ConnectionStatus = 'unknown' | 'ok' | 'error'

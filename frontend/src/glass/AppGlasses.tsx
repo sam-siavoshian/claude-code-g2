@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
-import { useGlasses } from 'even-toolkit/useGlasses'
-import { appSplash } from './splash'
-import { toDisplayData, onGlassAction } from './selectors'
-import { toSplitView } from './splitView'
+import { OsEventTypeList, waitForEvenAppBridge, type EvenAppBridge } from '@evenrealities/even_hub_sdk'
+import { mapGlassEvent } from 'even-toolkit/action-map'
+import { notifyTextUpdate } from 'even-toolkit/gestures'
+import { activateKeepAlive, deactivateKeepAlive } from 'even-toolkit/keep-alive'
+import { bindKeyboard } from 'even-toolkit/keyboard'
+import type { GlassAction, GlassNavState } from 'even-toolkit/types'
+import { GlassesDisplay, type GlassPage } from './display/driver'
+import { setClaudeLogo } from './display/icons'
 import { loadClaudeLogo } from './logo'
+import { gestureOf, isVoicePage, renderPage } from './render'
+import { onGlassAction } from './selectors'
 import type { AppSnapshot, AppActions } from './shared'
+import { terminal } from '../terminal'
 import { isRecordingMode, store, useAppState } from '../store'
 import {
   bootstrap,
@@ -16,49 +22,41 @@ import {
   SseClient,
   transcribeAudio,
 } from '../api'
-import type { AppMode, SseEvent } from '../types'
+import type { AppMode, SseEvent, TranscriptFlow } from '../types'
 import { startCapture, stopCapture } from '../audio'
 
 function fallbackModeAfterRecording(): AppMode {
   return 'main'
 }
 
-const MODE_PATHS: Record<AppMode, string> = {
-  unconfigured: '/g/main',
-  main: '/g/main',
-  'recording-new': '/g/recording-new',
-  transcribing: '/g/transcribing',
-  'picking-project': '/g/picking',
-  'recording-turn': '/g/recording-turn',
-  'confirming-transcript': '/g/confirming',
-  answering: '/g/answering',
+// A question from a voice session waits until the terminal is done speaking.
+function modeAfterTerminal(): AppMode {
+  return store.getState().pendingQuestion ? 'answering' : 'main'
 }
 
-const PATH_TO_SCREEN: Record<string, string> = {
-  '/g/main': 'main',
-  '/g/recording-new': 'recording-new',
-  '/g/transcribing': 'transcribing',
-  '/g/picking': 'picking-project',
-  '/g/recording-turn': 'recording-turn',
-  '/g/confirming': 'confirming-transcript',
-  '/g/answering': 'answering',
-}
+// The page can only be set up once per session, and React may mount this
+// component twice, so there is one display for the lifetime of the web page.
+let glasses: Promise<EvenAppBridge> | null = null
+let display: GlassesDisplay | null = null
+let latestPage: GlassPage | null = null
 
-function pathToScreen(pathname: string): string {
-  return PATH_TO_SCREEN[pathname] ?? 'main'
+// Never resolves in a plain browser, where only the phone page works.
+function openGlasses(): Promise<EvenAppBridge> {
+  glasses ??= waitForEvenAppBridge().then((bridge) => {
+    display = new GlassesDisplay(bridge)
+    display.onTextSent = notifyTextUpdate
+    display.onImagesFail = () => {
+      terminal.setPlainText(true)
+      terminal.say('The pictures did not arrive. Showing plain text.')
+    }
+    if (latestPage) display.show(latestPage)
+    return bridge
+  })
+  return glasses
 }
 
 export function AppGlasses() {
   const state = useAppState()
-  const navigate = useNavigate()
-
-  useEffect(() => {
-    const target = MODE_PATHS[state.mode]
-    if (target && window.location.pathname !== target) {
-      navigate(target, { replace: true })
-    }
-  }, [state.mode, navigate])
-
   const [, setTick] = useState(0)
   useEffect(() => {
     const needsTick =
@@ -77,13 +75,6 @@ export function AppGlasses() {
     const t = setTimeout(() => store.setError(null), 4000)
     return () => clearTimeout(t)
   }, [state.error])
-
-  // Idle dimming re-render trigger.
-  useEffect(() => {
-    if (state.mode !== 'main') return
-    const t = setTimeout(() => setTick((t) => (t + 1) & 0xff), 31_000)
-    return () => clearTimeout(t)
-  }, [state.lastActivityAt, state.mode])
 
   // Global SSE stream.
   useEffect(() => {
@@ -113,16 +104,17 @@ export function AppGlasses() {
           tevt.kind === 'question' ||
           (tevt.kind === 'tool_use' && tevt.name === 'AskUserQuestion')
         ) {
+          const isTerminalSpeaking = store.getState().confirmTranscriptFlow === 'terminal'
           if (tevt.kind === 'tool_use') {
             const inp = tevt.input as Record<string, unknown> | undefined
             const questionText = typeof inp?.question === 'string' ? inp.question : String(inp?.question ?? 'Claude has a question')
             const rawOpts = inp?.options
             const options = Array.isArray(rawOpts) ? rawOpts.map(String) : []
             store.setPendingQuestion({ toolUseId: tevt.toolUseId, text: questionText, options })
-            store.enterMode('answering')
+            if (!isTerminalSpeaking) store.enterMode('answering')
           } else if (tevt.kind === 'question') {
             store.setPendingQuestion({ toolUseId: tevt.toolUseId, text: tevt.questionText, options: tevt.options })
-            store.enterMode('answering')
+            if (!isTerminalSpeaking) store.enterMode('answering')
           }
         }
         store.pushTranscriptEvent(ev.sessionId, tevt)
@@ -134,6 +126,8 @@ export function AppGlasses() {
   useEffect(() => {
     if (!state.backendUrl || !state.token) return
     void bootstrap()
+    terminal.connect()
+    return () => terminal.disconnect()
   }, [state.backendUrl, state.token])
 
   const snapshot: AppSnapshot = {
@@ -161,13 +155,16 @@ export function AppGlasses() {
   snapshotRef.current = snapshot
   const getSnapshot = useCallback(() => snapshotRef.current, [])
 
-  async function beginRecording(mode: 'recording-new' | 'recording-turn') {
+  async function beginRecording(mode: 'recording-new' | 'recording-turn' | 'recording-terminal') {
+    store.setConfirmTranscriptFlow(mode === 'recording-terminal' ? 'terminal' : null)
     store.enterMode(mode)
     try {
       await startCapture()
     } catch (err) {
       console.error('[glass] startCapture failed:', err)
       store.setError('Mic open failed')
+      if (mode === 'recording-terminal') terminal.say('! Mic open failed')
+      store.setConfirmTranscriptFlow(null)
       store.enterMode(fallbackModeAfterRecording())
     }
   }
@@ -188,8 +185,14 @@ export function AppGlasses() {
   }
 
   // Execute confirmed transcript — either create new session or send follow-up.
-  async function executeTranscriptFlow(flow: 'new' | 'turn') {
+  async function executeTranscriptFlow(flow: TranscriptFlow) {
     store.setConfirmTranscriptFlow(null)
+    if (flow === 'terminal') {
+      terminal.sendText(store.getState().pendingTranscript ?? '')
+      store.setPendingTranscript(null)
+      store.enterMode(modeAfterTerminal())
+      return
+    }
     if (flow === 'new') {
       const text = store.getState().pendingTranscript
       if (!text) { store.enterMode('main'); return }
@@ -246,6 +249,28 @@ export function AppGlasses() {
       store.setPendingTranscript(null)
       store.setConfirmTranscriptFlow(null)
       store.enterMode(fallbackModeAfterRecording())
+    },
+    async stopTerminalRecordingAndTranscribe() {
+      let problem = "Didn't catch that"
+      try {
+        const text = await finishRecordingToText()
+        // Cancelled while Whisper was busy.
+        if (store.getState().confirmTranscriptFlow !== 'terminal') return
+        if (text != null) {
+          store.setPendingTranscript(text)
+          store.enterMode('confirming-transcript')
+          return
+        }
+      } catch (err) {
+        console.error('[glass] transcribe failed:', err)
+        problem = 'Transcription failed'
+      }
+      store.setConfirmTranscriptFlow(null)
+      store.enterMode(modeAfterTerminal())
+      terminal.say(`! ${problem}`)
+    },
+    leaveVoiceSessions() {
+      terminal.goHome()
     },
     async stopNewRecordingAndTranscribe() {
       try {
@@ -343,9 +368,10 @@ export function AppGlasses() {
       if (flow) void executeTranscriptFlow(flow)
     },
     cancelTranscript() {
+      const isTerminal = store.getState().confirmTranscriptFlow === 'terminal'
       store.setPendingTranscript(null)
       store.setConfirmTranscriptFlow(null)
-      store.enterMode('main')
+      store.enterMode(isTerminal ? modeAfterTerminal() : 'main')
     },
 
     async answerQuestion(answer: string) {
@@ -360,52 +386,67 @@ export function AppGlasses() {
     },
   })
 
-  const handleGlassAction = useCallback(
-    (
-      action: Parameters<typeof onGlassAction>[0],
-      nav: Parameters<typeof onGlassAction>[1],
-      snap: AppSnapshot,
-    ) => onGlassAction(action, nav, snap, actions.current),
-    [],
-  )
+  // ---- glasses ------------------------------------------------------------------
 
-  const deriveScreen = useCallback((pathname: string) => pathToScreen(pathname), [])
+  const nav = useRef<GlassNavState>({ highlightedIndex: 0, screen: '' })
 
-  // Dynamic page mode: full-screen text when a session is active (no sidebar
-  // eating 31% of screen), split view only for session browser (no active session).
-  // Load Claude logo PNG for the sidebar/home screen.
-  const [logoTiles, setLogoTiles] = useState<
-    { id: number; name: string; bytes: Uint8Array; x: number; y: number; w: number; h: number }[]
-  >([])
+  const draw = useCallback(() => {
+    const { mode } = snapshotRef.current
+    if (nav.current.screen !== mode) nav.current = { highlightedIndex: 0, screen: mode }
+    latestPage = renderPage(snapshotRef.current, nav.current, terminal)
+    display?.show(latestPage)
+  }, [])
+
+  const handleAction = useCallback((action: GlassAction) => {
+    const gesture = gestureOf(action)
+    if (isVoicePage(snapshotRef.current.mode, terminal)) {
+      nav.current = onGlassAction(action, nav.current, snapshotRef.current, actions.current)
+    } else if (gesture && snapshotRef.current.mode !== 'unconfigured') {
+      terminal.handle(gesture)
+    }
+    draw()
+  }, [draw])
+
+  // React draws after every change of the app's state, the terminal by itself.
+  useEffect(draw)
+  useEffect(() => terminal.subscribe(draw), [draw])
+
   useEffect(() => {
-    void loadClaudeLogo().then((bytes) => {
-      if (bytes) {
-        // Position: top-right corner, 80x80 (scaled down from original).
-        setLogoTiles([{ id: 1, name: 'claude', bytes, x: 480, y: 0, w: 80, h: 80 }])
-      }
+    terminal.hooks = {
+      startVoice: () => void beginRecording('recording-terminal'),
+      exit: () => void openGlasses().then((bridge) => bridge.shutDownPageContainer(0)),
+      voiceSessionCount: () => store.getState().sessions.length,
+    }
+    void loadClaudeLogo().then((logo) => {
+      if (logo) setClaudeLogo(logo)
+      draw()
     })
-  }, [])
 
-  const getPageMode = useCallback((screen: string) => {
-    if (screen !== 'main') return 'text' as const
-    const snap = snapshotRef.current
-    // Home mode for sidebar (shows Claude logo image + text list).
-    // Text mode for active session transcript (full-screen, no images).
-    if (!snap.activeSessionId || snap.sidebarVisible) return 'home' as const
-    return 'text' as const
-  }, [])
-
-  useGlasses({
-    getSnapshot,
-    toDisplayData,
-    toSplit: toSplitView,
-    onGlassAction: handleGlassAction,
-    deriveScreen,
-    appName: 'CLAUDE CODE G2',
-    splash: appSplash,
-    getPageMode,
-    homeImageTiles: logoTiles.length > 0 ? logoTiles : undefined,
-  })
+    let isGone = false
+    let unsubscribe = () => {}
+    void openGlasses().then((bridge) => {
+      if (isGone) return
+      unsubscribe = bridge.onEvenHubEvent((event) => {
+        const type = event.sysEvent?.eventType
+        if (type === OsEventTypeList.FOREGROUND_ENTER_EVENT) {
+          display?.redraw()
+          terminal.resume()
+        } else if (type === OsEventTypeList.FOREGROUND_EXIT_EVENT || type === OsEventTypeList.SYSTEM_EXIT_EVENT) {
+          terminal.suspend()
+        }
+        const action = mapGlassEvent(event)
+        if (action) handleAction(action)
+      })
+    })
+    const unbindKeyboard = bindKeyboard(handleAction)
+    activateKeepAlive('claude_code_g2_keep_alive')
+    return () => {
+      isGone = true
+      unsubscribe()
+      unbindKeyboard()
+      deactivateKeepAlive()
+    }
+  }, [draw, handleAction])
 
   return null
 }

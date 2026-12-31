@@ -5,6 +5,7 @@ import type {
   ConnectionStatus,
   SessionSummary,
   TranscriptEvent,
+  TranscriptFlow,
 } from './types'
 import type { ConfirmAction, PendingQuestion } from './glass/shared'
 
@@ -38,7 +39,7 @@ export interface AppState {
   transcriptCache: Record<string, TranscriptEvent[]>
 
   // Phase 3
-  confirmTranscriptFlow: 'new' | 'turn' | null
+  confirmTranscriptFlow: TranscriptFlow | null
   pendingQuestion: PendingQuestion | null
 
   scrollingTranscript: boolean
@@ -95,7 +96,7 @@ function set(partial: Partial<AppState>): void {
   for (const l of listeners) l()
 }
 
-const RECORDING_MODES: ReadonlySet<AppMode> = new Set(['recording-new', 'recording-turn'])
+const RECORDING_MODES: ReadonlySet<AppMode> = new Set(['recording-new', 'recording-turn', 'recording-terminal'])
 
 export function isRecordingMode(mode: AppMode): boolean {
   return RECORDING_MODES.has(mode)
@@ -250,7 +251,7 @@ export const store = {
   },
 
   // Phase 3
-  setConfirmTranscriptFlow(flow: 'new' | 'turn' | null): void {
+  setConfirmTranscriptFlow(flow: TranscriptFlow | null): void {
     set({ confirmTranscriptFlow: flow })
   },
   setPendingQuestion(q: PendingQuestion | null): void {

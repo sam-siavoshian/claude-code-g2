@@ -12,7 +12,7 @@ export const confirmingScreen: GlassScreen<AppSnapshot, AppActions> = {
   display(snapshot) {
     const text = (snapshot.pendingTranscript ?? '').trim()
     const flow = snapshot.confirmTranscriptFlow
-    const flowLabel = flow === 'new' ? 'new session' : 'follow-up'
+    const flowLabel = flow === 'new' ? 'new session' : flow === 'terminal' ? 'terminal' : 'follow-up'
 
     // Word-wrap to full width (~44 chars) with quote marks.
     const wrapped: string[] = []

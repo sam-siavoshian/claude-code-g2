@@ -19,7 +19,7 @@ function getCreds(): { url: string; token: string } {
   return { url: backendUrl, token }
 }
 
-async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
+export async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const { url, token } = getCreds()
   const headers = new Headers(init.headers ?? {})
   headers.set('Authorization', `Bearer ${token}`)

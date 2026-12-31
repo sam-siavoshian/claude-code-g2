@@ -25,7 +25,6 @@ function spinDots(): string {
 export const recordingScreen: GlassScreen<AppSnapshot, AppActions> = {
   display(snapshot) {
     const isTranscribing = snapshot.mode === 'transcribing'
-    const isNew = snapshot.mode === 'recording-new'
     const elapsed = elapsedSec(snapshot.recordStartedAt)
 
     if (isTranscribing) {
@@ -42,7 +41,9 @@ export const recordingScreen: GlassScreen<AppSnapshot, AppActions> = {
       }
     }
 
-    const context = isNew ? 'new session' : 'follow-up'
+    const context = {
+      'recording-new': 'new session', 'recording-turn': 'follow-up', 'recording-terminal': 'terminal',
+    }[snapshot.mode as string]
     return {
       lines: [
         line(`● REC ${elapsed} · ${context}`),
@@ -61,6 +62,7 @@ export const recordingScreen: GlassScreen<AppSnapshot, AppActions> = {
       if (snapshot.mode === 'transcribing') return nav
       if (snapshot.mode === 'recording-new') ctx.stopNewRecordingAndTranscribe()
       else if (snapshot.mode === 'recording-turn') ctx.stopTurnRecordingAndSend()
+      else if (snapshot.mode === 'recording-terminal') ctx.stopTerminalRecordingAndTranscribe()
       return nav
     }
     return nav

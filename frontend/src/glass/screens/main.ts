@@ -3,7 +3,7 @@ import { line, separator } from 'even-toolkit/types'
 import { moveHighlight } from 'even-toolkit/glass-nav'
 import { slidingWindowStart } from 'even-toolkit/glass-display-builders'
 import type { AppSnapshot, AppActions } from '../shared'
-import { buildSidebarItems } from '../splitView'
+import { buildSidebarItems } from '../sidebar'
 import type { TranscriptEvent } from '../../types'
 
 // Full width on 576px display. LVGL proportional font at 22px with 12px
@@ -149,6 +149,10 @@ function renderSidebar(snapshot: AppSnapshot, nav: { highlightedIndex: number })
     const item = items[i]!
     if (item.kind === 'new') {
       lines.push(line(i === highlighted ? '[+ new session]' : ' + new session'))
+      continue
+    }
+    if (item.kind === 'home') {
+      lines.push(line(i === highlighted ? `[${item.label}]` : ` ${item.label}`))
       continue
     }
     const dot = item.isActive ? '●' : (item.busy ? '◐' : '○')
@@ -319,6 +323,8 @@ export const mainScreen: GlassScreen<AppSnapshot, AppActions> = {
         if (!item) return nav
         if (item.kind === 'new') {
           ctx.startNewRecording()
+        } else if (item.kind === 'home') {
+          ctx.leaveVoiceSessions()
         } else if (item.id) {
           ctx.openSessionById(item.id)
         }
@@ -334,10 +340,9 @@ export const mainScreen: GlassScreen<AppSnapshot, AppActions> = {
           ctx.requestDeleteConfirmation(item.id, item.label)
           return nav
         }
-        // 2tap on [+ new] or empty = go back to transcript
-        if (snapshot.activeSessionId) {
-          ctx.hideSidebar()
-        }
+        // 2tap on another row = back to the transcript, or to the computers
+        if (snapshot.activeSessionId) ctx.hideSidebar()
+        else ctx.leaveVoiceSessions()
         return nav
       }
       return nav

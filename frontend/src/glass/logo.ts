@@ -1,39 +1,24 @@
-// Load and resize the Claude logo PNG for the glasses image tile.
-// The G2 display needs images pre-sized to the container dimensions.
-// We fetch the source PNG, resize via canvas, and re-encode as PNG bytes.
+import { CLAUDE_ICON_SIZE } from './display/icons'
+import { LEVELS } from './display/geometry'
 
-let cached: Uint8Array | null = null
-
+// Loads the Claude logo and scales it to the size of a row icon, as the
+// display's grey levels.
 export async function loadClaudeLogo(): Promise<Uint8Array | null> {
-  if (cached) return cached
   try {
-    // Load the source image
-    const img = new Image()
-    img.crossOrigin = 'anonymous'
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve()
-      img.onerror = () => reject(new Error('image load failed'))
-      img.src = '/claudecode-color.png'
-    })
-
-    // Resize to 80x80 via canvas (G2 max tile is 200x100, we use 80x80)
-    const SIZE = 80
+    const image = new Image()
+    image.src = '/claudecode-color.png'
+    await image.decode()
     const canvas = document.createElement('canvas')
-    canvas.width = SIZE
-    canvas.height = SIZE
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    ctx.drawImage(img, 0, 0, SIZE, SIZE)
-
-    // Convert to PNG bytes
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/png'),
+    canvas.width = canvas.height = CLAUDE_ICON_SIZE
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    context.imageSmoothingQuality = 'high'
+    context.drawImage(image, 0, 0, CLAUDE_ICON_SIZE, CLAUDE_ICON_SIZE)
+    const { data } = context.getImageData(0, 0, CLAUDE_ICON_SIZE, CLAUDE_ICON_SIZE)
+    // The logo is one colour, so its shape is in the transparency.
+    return Uint8Array.from({ length: CLAUDE_ICON_SIZE ** 2 }, (_, i) =>
+      Math.round((data[i * 4 + 3]! / 255) * (LEVELS - 1)),
     )
-    if (!blob) return null
-    const buf = await blob.arrayBuffer()
-    cached = new Uint8Array(buf)
-    console.log('[logo] resized to', SIZE, 'x', SIZE, '—', cached.length, 'bytes')
-    return cached
   } catch (err) {
     console.warn('[logo] failed:', err)
     return null

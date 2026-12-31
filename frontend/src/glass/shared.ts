@@ -1,4 +1,4 @@
-import type { AppMode, ConnectionStatus, SessionSummary, TranscriptEvent } from '../types'
+import type { AppMode, ConnectionStatus, SessionSummary, TranscriptEvent, TranscriptFlow } from '../types'
 
 export interface ConfirmAction {
   kind: 'delete'
@@ -14,7 +14,7 @@ export interface PendingQuestion {
 }
 
 export interface SidebarItem {
-  kind: 'session' | 'new'
+  kind: 'session' | 'new' | 'home'
   id?: string
   label: string
   isActive?: boolean
@@ -40,7 +40,7 @@ export interface AppSnapshot {
 
   confirmAction: ConfirmAction | null
   lastActivityAt: number
-  confirmTranscriptFlow: 'new' | 'turn' | null
+  confirmTranscriptFlow: TranscriptFlow | null
   pendingQuestion: PendingQuestion | null
 
   scrollingTranscript: boolean
@@ -59,6 +59,8 @@ export interface AppActions {
   closeSession(): void
   startTurnRecording(): void
   stopTurnRecordingAndSend(): void
+  stopTerminalRecordingAndTranscribe(): void
+  leaveVoiceSessions(): void
   scrollTranscript(delta: number): void
   showSidebar(): void
   hideSidebar(): void

@@ -17,6 +17,7 @@ const screens: Record<RoutableMode, GlassScreen<AppSnapshot, AppActions>> = {
   'transcribing': recordingScreen,
   'picking-project': pickingScreen,
   'recording-turn': recordingScreen,
+  'recording-terminal': recordingScreen,
   'confirming-transcript': confirmingScreen,
   'answering': answeringScreen,
 }
